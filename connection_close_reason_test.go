@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,42 @@ func listenTestServer(t *testing.T, cert tls.Certificate) *Listener {
 	}
 	t.Cleanup(func() { ln.Close() })
 	return ln
+}
+
+// A Chrome-parroting client whose certificate check fails must close the
+// connection with a CRYPTO_ERROR carrying the TLS alert, as crypto/tls does,
+// and must not crash while sending it.
+func TestChromeParrotCertificateErrorIsCryptoError(t *testing.T) {
+	cert, pool := newCertWithManyNames(t, 40)
+	ln := listenTestServer(t, cert)
+
+	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &Transport{Conn: udpConn, ConnectionIDGenerator: ZeroLengthConnectionIDGenerator{}}
+	defer tr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = tr.Dial(ctx, ln.Addr(), &tls.Config{
+		ServerName: "other.example.org",
+		RootCAs:    pool,
+		NextProtos: []string{"test"},
+	}, &Config{ChromeParrot: true})
+	if err == nil {
+		t.Fatal("dial succeeded, want a certificate error")
+	}
+	var transportErr *TransportError
+	if !errors.As(err, &transportErr) {
+		t.Fatalf("got %T %v, want a *TransportError", err, err)
+	}
+	if !transportErr.ErrorCode.IsCryptoError() {
+		t.Fatalf("got error code %s, want a CRYPTO_ERROR", transportErr.ErrorCode)
+	}
+	if len(err.Error()) < 1000 {
+		t.Fatalf("the certificate error should be long for this test, got %d bytes", len(err.Error()))
+	}
 }
 
 // A local close whose reason does not fit in one packet must not crash: the

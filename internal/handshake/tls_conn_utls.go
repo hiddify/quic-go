@@ -117,11 +117,28 @@ func signatureSchemesToStd(in []utls.SignatureScheme) []tls.SignatureScheme {
 	return out
 }
 
-func (c *utlsQUICConn) Start(ctx context.Context) error { return c.conn.Start(ctx) }
+func (c *utlsQUICConn) Start(ctx context.Context) error { return stdAlertError(c.conn.Start(ctx)) }
 func (c *utlsQUICConn) Close() error                    { return c.conn.Close() }
 
 func (c *utlsQUICConn) HandleData(level tls.QUICEncryptionLevel, data []byte) error {
-	return c.conn.HandleData(utlsEncryptionLevel(level), data)
+	return stdAlertError(c.conn.HandleData(utlsEncryptionLevel(level), data))
+}
+
+// stdAlertError makes the TLS alert in a uTLS handshake error visible as a
+// crypto/tls AlertError. uTLS wraps every QUIC handshake error with its own
+// AlertError type, which wrapError does not recognize: the connection would
+// then be closed with INTERNAL_ERROR and the whole error text as the reason
+// (a certificate error can list hundreds of names), instead of the
+// CRYPTO_ERROR for the alert that was sent, as with crypto/tls.
+func stdAlertError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var alert utls.AlertError
+	if !errors.As(err, &alert) {
+		return err
+	}
+	return fmt.Errorf("%w%.0w", err, tls.AlertError(alert))
 }
 
 // SetTransportParameters installs quic-go's marshalled transport parameters into
