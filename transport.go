@@ -618,6 +618,9 @@ func (t *Transport) close(e error) {
 }
 
 func (t *Transport) listen(conn udp.Conn) {
+	// H: whether the socket has delivered a packet. Until it has, a refused datagram means
+	// that nothing listens on the peer's port.
+	var received bool
 	for {
 		p, err := conn.ReadPacket()
 		//nolint:staticcheck // SA1019 ignore this!
@@ -637,12 +640,15 @@ func (t *Transport) listen(conn udp.Conn) {
 		if err != nil {
 			// Windows returns an error when receiving a UDP datagram that doesn't fit into the provided buffer,
 			// Linux and darwin when an ICMP Packet Too Big or Port Unreachable arrives for a datagram sent on a connected socket.
-			if udp.IsRecvMsgSizeErr(err) || udp.IsConnRefusedErr(err) {
+			// H: a Port Unreachable is ignored only once the peer has answered: before that it
+			// is the answer, and a dial fails with it at once, not at the handshake timeout.
+			if udp.IsRecvMsgSizeErr(err) || (udp.IsConnRefusedErr(err) && received) {
 				continue
 			}
 			t.close(err)
 			return
 		}
+		received = true
 		t.handlePacket(receivedPacket{
 			buffer:     p.Buffer,
 			remoteAddr: p.RemoteAddr,
