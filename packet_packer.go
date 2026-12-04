@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"unicode/utf8"
 
 	"github.com/sagernet/quic-go/internal/ackhandler"
 	"github.com/sagernet/quic-go/internal/handshake"
@@ -224,7 +225,8 @@ func (p *packetPacker) packConnectionClose(
 	var sealers [4]sealer
 	var hdrs [3]*wire.ExtendedHeader
 	var payloads [4]payload
-	var size protocol.ByteCount
+	var ccfs [4]*wire.ConnectionCloseFrame
+	var size, oneRTTOverhead protocol.ByteCount
 	var connID protocol.ConnectionID
 	var oneRTTPacketNumber protocol.PacketNumber
 	var oneRTTPacketNumberLen protocol.PacketNumberLen
@@ -266,6 +268,7 @@ func (p *packetPacker) packConnectionClose(
 			s, err = p.cryptoSetup.Get1RTTSealer()
 			if err == nil {
 				keyPhase = s.KeyPhase()
+				oneRTTOverhead = protocol.ByteCount(s.Overhead())
 			}
 			sealer = s
 		}
@@ -288,6 +291,32 @@ func (p *packetPacker) packConnectionClose(
 			numLongHdrPackets++
 		}
 		payloads[i] = pl
+		ccfs[i] = ccf
+	}
+	// Nothing bounds the reason phrase, and it is repeated at every encryption
+	// level: a long local error message would overflow the packet buffer. RFC
+	// 9000 allows a CONNECTION_CLOSE to be cut to fit, so shorten the reasons
+	// until the coalesced packet fits in maxPacketSize.
+	for excess := size + oneRTTOverhead - maxPacketSize; excess > 0; excess = size + oneRTTOverhead - maxPacketSize {
+		var withReason protocol.ByteCount
+		for i := range ccfs {
+			if sealers[i] != nil && ccfs[i].ReasonPhrase != "" {
+				withReason++
+			}
+		}
+		if withReason == 0 {
+			break
+		}
+		cut := (excess + withReason - 1) / withReason
+		for i := range ccfs {
+			if sealers[i] == nil || ccfs[i].ReasonPhrase == "" {
+				continue
+			}
+			oldLen := payloads[i].length
+			ccfs[i].ReasonPhrase = truncateReasonPhrase(ccfs[i].ReasonPhrase, len(ccfs[i].ReasonPhrase)-int(cut))
+			payloads[i].length = ccfs[i].Length(v)
+			size -= oldLen - payloads[i].length
+		}
 	}
 	buffer := getPacketBuffer()
 	packet := &coalescedPacket{
@@ -323,6 +352,20 @@ func (p *packetPacker) packConnectionClose(
 // longHeaderPacketLength calculates the length of a serialized long header packet.
 // It takes into account that packets that have a tiny payload need to be padded,
 // such that len(payload) + packet number len >= 4 + AEAD overhead
+// truncateReasonPhrase cuts s to at most n bytes, at a rune boundary.
+func truncateReasonPhrase(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func (p *packetPacker) longHeaderPacketLength(hdr *wire.ExtendedHeader, pl payload, v protocol.Version) protocol.ByteCount {
 	var paddingLen protocol.ByteCount
 	pnLen := protocol.ByteCount(hdr.PacketNumberLen)
