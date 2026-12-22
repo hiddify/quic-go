@@ -603,8 +603,9 @@ func (c *Conn) run() (err error) {
 	if err := c.handleHandshakeEvents(monotime.Now()); err != nil {
 		return err
 	}
+	sendQueue := c.sendQueue
 	go func() {
-		if err := c.sendQueue.Run(); err != nil {
+		if err := sendQueue.Run(); err != nil { // not c.sendQueue: a path switch replaces it
 			c.destroyImpl(err)
 		}
 	}()
@@ -957,7 +958,10 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 		}
 	}
 
-	c.conn = newSendConn(tr.conn, c.conn.RemoteAddr(), udp.PacketInfo{}, utils.DefaultLogger) // TODO: find a better way
+	newConn := newSendConn(tr.conn, c.conn.RemoteAddr(), udp.PacketInfo{}, utils.DefaultLogger) // TODO: find a better way
+	c.connStateMutex.Lock() // read by ConnectionState, LocalAddr and RemoteAddr on other goroutines
+	c.conn = newConn
+	c.connStateMutex.Unlock()
 	initialPacketSize := min(protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize)), c.maxPacketBufferSize())
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize)
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
@@ -966,9 +970,10 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 		c.mtuDiscoverer.Start(now)
 	}
 	c.sendQueue.Close()
-	c.sendQueue = newSendQueue(c.conn)
+	sendQueue := newSendQueue(c.conn)
+	c.sendQueue = sendQueue
 	go func() {
-		if err := c.sendQueue.Run(); err != nil {
+		if err := sendQueue.Run(); err != nil { // not c.sendQueue: the next switch replaces it
 			c.destroyImpl(err)
 		}
 	}()
@@ -3274,10 +3279,18 @@ func (c *Conn) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 }
 
 // LocalAddr returns the local address of the QUIC connection.
-func (c *Conn) LocalAddr() net.Addr { return c.conn.LocalAddr() }
+func (c *Conn) LocalAddr() net.Addr { return c.currentConn().LocalAddr() }
 
 // RemoteAddr returns the remote address of the QUIC connection.
-func (c *Conn) RemoteAddr() net.Addr { return c.conn.RemoteAddr() }
+func (c *Conn) RemoteAddr() net.Addr { return c.currentConn().RemoteAddr() }
+
+// currentConn is c.conn for callers outside the run loop, which replaces it when the connection
+// switches to another path (switchToNewPath).
+func (c *Conn) currentConn() sendConn {
+	c.connStateMutex.Lock()
+	defer c.connStateMutex.Unlock()
+	return c.conn
+}
 
 // getPathManager lazily initializes the Conn's pathManagerOutgoing.
 // May create multiple pathManagerOutgoing objects if called concurrently.
@@ -3395,7 +3408,7 @@ func (c *Conn) InitialPacketSize() congestion.ByteCount {
 
 // SetRemoteAddr Replace the current remote addr with a new one
 func (c *Conn) SetRemoteAddr(addr net.Addr) {
-	c.conn.SetRemoteAddr(addr)
+	c.currentConn().SetRemoteAddr(addr)
 }
 
 // Config Return current config
