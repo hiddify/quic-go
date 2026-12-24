@@ -137,6 +137,10 @@ const (
 //   - [StatelessResetError]: when we receive a stateless reset
 //   - [VersionNegotiationError]: returned by the client, when there's no version overlap between the peers
 type Conn struct {
+	hWindows     HReceiveWindows    //H: nil without, see h_receive_window.go
+	hFirstWindow protocol.ByteCount //H
+	hOpened      atomic.Int64       //H: how many streams with hWindows are open
+
 	// Destination connection ID used during the handshake.
 	// Used to check source connection ID on incoming packets.
 	handshakeDestConnID protocol.ConnectionID
@@ -479,7 +483,7 @@ var newClientConnection = func(
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.initialPacketSize())))
 	params := &wire.TransportParameters{
 		InitialMaxStreamDataBidiRemote: protocol.ByteCount(s.config.InitialStreamReceiveWindow),
-		InitialMaxStreamDataBidiLocal:  protocol.ByteCount(s.config.InitialStreamReceiveWindow),
+		InitialMaxStreamDataBidiLocal:  s.hOwnStreamWindow(), //H
 		InitialMaxStreamDataUni:        protocol.ByteCount(s.config.InitialStreamReceiveWindow),
 		InitialMaxData:                 protocol.ByteCount(s.config.InitialConnectionReceiveWindow),
 		MaxIdleTimeout:                 s.config.MaxIdleTimeout,
@@ -540,6 +544,7 @@ var newClientConnection = func(
 
 // r is the pathReceiver for the Transport that the connection was dialed or accepted on.
 func (c *Conn) preSetup(r *pathReceiver) {
+	c.hLimitWindows() //H: before the config is used
 	c.largestRcvdAppData = protocol.InvalidPacketNumber
 	c.cryptoStreamManager = newCryptoStreamManager(c.perspective, c.config.ChromeParrot)
 	c.sendQueue = newSendQueue(c.conn)
@@ -562,6 +567,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 		c.rttStats,
 		c.logger,
 	)
+	c.connFlowController.hConn, c.connFlowController.hLimited = c, c.hWindows != nil //H
 	c.earlyConnReadyChan = make(chan struct{})
 	c.streamsMap = newStreamsMap(
 		c.ctx,
@@ -593,6 +599,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 // run the connection main loop
 func (c *Conn) run() (err error) {
 	defer func() { c.ctxCancel(err) }()
+	defer c.hCloseWindows() //H
 
 	// drain queued packets that will never be processed
 	defer c.receivedPackets.Clear()
@@ -3143,7 +3150,7 @@ func (c *Conn) newFlowController(id protocol.StreamID) *streamFlowController {
 			initialSendWindow = p.InitialMaxStreamDataBidiLocal
 		}
 	}
-	return newStreamFlowController(
+	controller := newStreamFlowController(
 		id,
 		c.connFlowController,
 		protocol.ByteCount(c.config.InitialStreamReceiveWindow),
@@ -3152,6 +3159,8 @@ func (c *Conn) newFlowController(id protocol.StreamID) *streamFlowController {
 		c.rttStats,
 		c.logger,
 	)
+	c.hOwnStream(controller) //H
+	return controller        //H
 }
 
 // scheduleSending signals that we have data for sending

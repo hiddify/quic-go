@@ -12,6 +12,11 @@ import (
 
 type connectionFlowController struct {
 	receiveFlowController
+	hConn    *Conn              //H
+	hLimited bool               //H: the streams' windows follow the memory, see h_receive_window.go
+	hWatched bool               //H: hRelieve is to run
+	hRenew   bool               //H: the peer is to be told of a larger window
+	hExtra   protocol.ByteCount //H: of receiveWindowSize, for what nobody reads
 
 	// Protects send-side state, which TryWriteAll can access from application goroutines.
 	sendMutex     sync.Mutex
@@ -52,6 +57,7 @@ func (c *connectionFlowController) IncrementHighestReceived(increment protocol.B
 		c.startNewAutoTuningEpoch(now)
 	}
 	c.highestReceived += increment
+	c.hArrived() //H
 
 	if c.checkFlowControlViolation() {
 		return &qerr.TransportError{
@@ -67,7 +73,8 @@ func (c *connectionFlowController) AddBytesRead(n protocol.ByteCount) (hasWindow
 	defer c.mutex.Unlock()
 
 	c.addBytesRead(n)
-	return c.hasWindowUpdate()
+	c.hGiveBack()                            //H
+	return c.hasWindowUpdate() || c.hShort() //H
 }
 
 // TryAddBytesSent adds n bytes if sufficient connection-level send credit is available.
@@ -147,6 +154,11 @@ func (c *connectionFlowController) GetWindowUpdate(now monotime.Time) protocol.B
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	if !c.hasWindowUpdate() && c.hShort() { //H
+		c.hRenew = false                                                        //H
+		c.receiveWindow = max(c.receiveWindow, c.bytesRead+c.receiveWindowSize) //H
+		return c.receiveWindow                                                  //H
+	} //H
 	oldWindowSize := c.receiveWindowSize
 	offset := c.getWindowUpdate(now)
 	if c.logger.Debug() && oldWindowSize < c.receiveWindowSize {
