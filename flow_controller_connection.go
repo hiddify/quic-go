@@ -159,6 +159,7 @@ func (c *connectionFlowController) GetWindowUpdate(now monotime.Time) protocol.B
 		c.receiveWindow = max(c.receiveWindow, c.bytesRead+c.receiveWindowSize) //H
 		return c.receiveWindow                                                  //H
 	} //H
+	c.hRenew = false //H
 	oldWindowSize := c.receiveWindowSize
 	offset := c.getWindowUpdate(now)
 	if c.logger.Debug() && oldWindowSize < c.receiveWindowSize {

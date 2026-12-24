@@ -50,6 +50,8 @@ type ReceiveStream struct {
 	deadline monotime.Time
 
 	flowController *streamFlowController
+
+	hReadable monotime.Time //H: since when the app could read and did not, see hLook
 }
 
 var (
@@ -121,6 +123,9 @@ func (s *ReceiveStream) Read(p []byte) (int, error) {
 
 	s.mutex.Lock()
 	queuedStreamWindowUpdate, queuedConnWindowUpdate, n, err := s.readImpl(p)
+	if n > 0 { //H
+		s.hLook(true) //H
+	} //H
 	completed := s.isNewlyCompleted()
 	s.mutex.Unlock()
 
@@ -420,6 +425,9 @@ func (s *ReceiveStream) CancelRead(errorCode StreamErrorCode) {
 	}
 	if completed {
 		s.flowController.Abandon()
+		if s.flowController.hWindows != nil { //H
+			s.sender.onHasConnectionData() //H: what it held of the connection's window goes to the others
+		} //H
 		s.sender.onStreamCompleted(s.streamID)
 	}
 }
@@ -478,6 +486,7 @@ func (s *ReceiveStream) handleStreamFrameImpl(frame *wire.StreamFrame, now monot
 	if err := s.frameQueue.Push(frame.Data, frame.Offset, frame.PutBack); err != nil {
 		return err
 	}
+	s.hLook(false) //H
 	s.signalRead()
 	return nil
 }

@@ -16,6 +16,10 @@ func (s *ReceiveStream) hDrop() {
 		s.currentFrame, s.currentFrameDone, s.currentFrameIsLast, s.readPosInFrame = nil, nil, false, 0
 	}
 	s.frameQueue.hClear()
+	s.hReadable = 0
+	if s.flowController != nil {
+		s.flowController.hEnd() // no longer memory
+	}
 }
 
 // hClear gives back what waits. Nothing may be pushed after it.

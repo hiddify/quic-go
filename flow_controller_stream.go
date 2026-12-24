@@ -24,7 +24,6 @@ type streamFlowController struct {
 	receivedFinalOffset bool
 
 	hWindows HReceiveWindows    //H: nil without, see h_receive_window.go
-	hOpened  *atomic.Int64      //H: the connection's
 	hOwed    protocol.ByteCount //H: what the peer may send more and was not told yet
 	hDebt    protocol.ByteCount //H: what it was allowed at first beyond its window, and pays back by reading
 	hDone    atomic.Bool        //H: hWindows no longer knows the stream
@@ -77,9 +76,11 @@ func (c *streamFlowController) UpdateHighestReceived(offset protocol.ByteCount, 
 
 	if final {
 		c.receivedFinalOffset = true
-		c.hEnd() //H
 	}
 	if offset == c.highestReceived {
+		if final { //H
+			c.hLast() //H
+		} //H
 		return nil
 	}
 	// A higher offset was received before. This can happen due to reordering.
@@ -108,6 +109,9 @@ func (c *streamFlowController) UpdateHighestReceived(offset protocol.ByteCount, 
 	}
 	if c.hWindows != nil && !c.hDone.Load() { //H
 		c.hWindows.Received(c.streamID, int64(increment)) //H
+	} //H
+	if final { //H
+		c.hLast() //H
 	} //H
 	return c.connection.IncrementHighestReceived(increment, now)
 }

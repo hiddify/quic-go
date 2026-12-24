@@ -139,7 +139,6 @@ const (
 type Conn struct {
 	hWindows     HReceiveWindows    //H: nil without, see h_receive_window.go
 	hFirstWindow protocol.ByteCount //H
-	hOpened      atomic.Int64       //H: how many streams with hWindows are open
 
 	// Destination connection ID used during the handshake.
 	// Used to check source connection ID on incoming packets.

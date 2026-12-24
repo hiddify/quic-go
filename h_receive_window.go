@@ -1,8 +1,12 @@
 package quic
 
 import (
+	"cmp"
+	"maps"
+	"slices"
 	"time"
 
+	"github.com/sagernet/quic-go/internal/monotime"
 	"github.com/sagernet/quic-go/internal/protocol"
 )
 
@@ -18,12 +22,12 @@ type HReceiveWindows interface {
 	// Debt is how much more waits than the windows are, because the peer was allowed more at first, and
 	// whether that is more than there is memory for.
 	Debt() (debt int64, short bool)
-	// Paused are streams with data that nobody read for longer than so, until they hold enough bytes.
-	Paused(longer time.Duration, enough int64) []StreamID
 	// Extra takes n bytes of memory for the connection as a whole, or gives them back when negative. It
 	// says whether there are so many.
 	Extra(n int64) bool
-	// Done tells that no more of it comes.
+	// Last tells that no more of it comes: it needs no window, but what waits of it is still memory.
+	Last(id StreamID)
+	// Done tells that nothing of it waits any more, and nothing will.
 	Done(id StreamID)
 	// Close ends them all, with the connection.
 	Close()
@@ -72,8 +76,6 @@ func (c *Conn) hOwnStream(controller *streamFlowController) {
 		return
 	}
 	controller.hWindows = c.hWindows
-	controller.hOpened = &c.hOpened
-	c.hOpened.Add(1)
 	announced := c.hOwnStreamWindow()
 	controller.receiveWindow, controller.receiveWindowSize = announced, announced
 	controller.hDebt = max(0, announced-c.hFirstWindow)
@@ -105,7 +107,8 @@ func (c *connectionFlowController) hArrived() {
 		return
 	}
 	waits := c.highestReceived - c.bytesRead
-	if c.receiveWindow-c.highestReceived < c.receiveWindowSize/8 && waits >= c.receiveWindowSize/2 && c.hConn.hWindows.Extra(hExtraStep) {
+	// once until the peer is told of it: the window looks as full for every packet that comes before
+	if !c.hRenew && c.receiveWindow-c.highestReceived < c.receiveWindowSize/8 && waits >= c.receiveWindowSize/2 && c.hConn.hWindows.Extra(hExtraStep) {
 		c.hExtra += hExtraStep
 		c.receiveWindowSize += hExtraStep
 		c.hRenew = true
@@ -139,22 +142,113 @@ func (c *Conn) hRelieve() {
 		return
 	}
 	debt, short := c.hWindows.Debt()
-	var paused []StreamID
-	switch {
-	case short:
-		paused = c.hWindows.Paused(hShortAfter, max(1, debt/2))
-	case full:
-		// it holds up nobody when all that are open are paused
-		if paused = c.hWindows.Paused(hPausedAfter, int64(waits)); int64(len(paused)) == c.hOpened.Load() {
-			paused = nil
-		}
-	}
-	for _, id := range paused {
-		if stream, err := c.streamsMap.outgoingBidiStreams.GetStream(id); err == nil && stream != nil {
+	if short || full {
+		for _, stream := range c.hPaused(debt, short, waits, size) {
 			stream.CancelRead(0)
 		}
 	}
 	time.AfterFunc(hLookAfter, c.hRelieve)
+}
+
+// hPaused are the streams to end: of those with data that their apps could read and do not, the largest.
+func (c *Conn) hPaused(debt int64, short bool, waits, size protocol.ByteCount) []*ReceiveStream {
+	type pausedStream struct {
+		*ReceiveStream
+		unread protocol.ByteCount
+	}
+	after := hPausedAfter
+	if short {
+		after = hShortAfter
+	}
+	var (
+		paused []pausedStream
+		all    protocol.ByteCount
+		held   bool // whether another stream needs the connection's window
+	)
+	now := monotime.Now()
+	for _, stream := range c.streamsMap.hOutgoing() {
+		unread, since, state := stream.receiveStr.hWaits()
+		switch {
+		case state == hEnded:
+			waits -= unread // comes back with the peer's answer
+		case !since.IsZero() && now.Sub(since) > after:
+			paused = append(paused, pausedStream{stream.receiveStr, unread})
+			all += unread
+		case state == hOpen:
+			held = true
+		}
+	}
+	enough := protocol.ByteCount(max(1, debt/2))
+	if !short {
+		// data behind a lost packet fills the window too, and that is nobody's fault
+		if !held || all < size/2 {
+			return nil
+		}
+		enough = waits
+	}
+	slices.SortFunc(paused, func(a, b pausedStream) int { return cmp.Compare(b.unread, a.unread) })
+	var streams []*ReceiveStream
+	for _, stream := range paused {
+		if enough <= 0 {
+			break
+		}
+		enough -= stream.unread
+		streams = append(streams, stream.ReceiveStream)
+	}
+	return streams
+}
+
+// hOutgoing are the streams this side opened.
+func (m *streamsMap) hOutgoing() []*Stream {
+	m.mutex.Lock()
+	streams := m.outgoingBidiStreams
+	m.mutex.Unlock()
+	streams.mutex.RLock()
+	defer streams.mutex.RUnlock()
+	return slices.Collect(maps.Values(streams.streams))
+}
+
+type hStreamState uint8
+
+const (
+	hOpen  hStreamState = iota
+	hWhole              // the peer sent its end, and needs no more window for it
+	hEnded              // nobody is to read it any more
+)
+
+// hWaits is how much of the connection's window the stream holds, and since when its app could have read of
+// it and did not: zero while there is nothing to read, also when what came is behind a lost packet.
+func (s *ReceiveStream) hWaits() (unread protocol.ByteCount, since monotime.Time, state hStreamState) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	flow := s.flowController
+	flow.mutex.Lock()
+	unread = flow.highestReceived - flow.bytesRead
+	flow.mutex.Unlock()
+	switch {
+	case s.cancelledLocally || s.isRemoteCancellationEffective() || s.closeForShutdownErr != nil:
+		return unread, 0, hEnded
+	case flow.receivedFinalOffset:
+		state = hWhole
+	}
+	return unread, s.hReadable, state
+}
+
+// hLook notes since when there is something to read. It runs after data came, and with read after some was
+// read. It needs the mutex.
+func (s *ReceiveStream) hLook(read bool) {
+	if !s.frameQueue.hPacked { // not limited
+		return
+	}
+	readable := s.readPosInFrame < len(s.currentFrame)
+	if !readable {
+		_, readable = s.frameQueue.queue[s.frameQueue.readPos]
+	}
+	if !readable {
+		s.hReadable = 0
+	} else if read || s.hReadable.IsZero() {
+		s.hReadable = monotime.Now()
+	}
 }
 
 // hShort says whether the connection's window is to be renewed before a quarter of it was read. When streams
@@ -169,15 +263,22 @@ func (c *connectionFlowController) hShort() bool {
 	}
 	read := c.receiveWindowSize - (c.receiveWindow - c.bytesRead) // since it was renewed
 	free := c.receiveWindow - c.highestReceived
-	return read >= max(32<<10, c.receiveWindowSize/32, free/4)
+	// the less is left, the less is worth a frame: with nothing left, all that was read
+	return read >= max(1, min(32<<10, free), free/4)
 }
 
 // hRead tells of n bytes read, and says whether the peer may send more by now. It needs the mutex.
 func (c *streamFlowController) hRead(n protocol.ByteCount) bool {
-	if c.receivedFinalOffset || c.hDone.Load() {
+	if c.hDone.Load() {
 		return false
 	}
 	more := protocol.ByteCount(c.hWindows.Read(c.streamID, int64(n), c.rttStats.MinRTT()))
+	if c.receivedFinalOffset {
+		if c.bytesRead >= c.highestReceived {
+			c.hEnd()
+		}
+		return false
+	}
 	paid := min(more, c.hDebt)
 	c.hDebt -= paid
 	c.hOwed += more - paid
@@ -194,12 +295,24 @@ func (c *streamFlowController) hGrant() protocol.ByteCount {
 	return c.receiveWindow
 }
 
-// hEnd gives the window back: no more of the stream comes, or nobody is to read it.
+// hLast runs once all is known to have come that ever will. What waits of it stays counted until it was read
+// or dropped: it holds memory and the connection's window as before.
+func (c *streamFlowController) hLast() {
+	if c.hWindows == nil || c.hDone.Load() {
+		return
+	}
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	if c.bytesRead >= c.highestReceived {
+		c.hEnd()
+	} else {
+		c.hWindows.Last(c.streamID)
+	}
+}
+
+// hEnd gives the window back: nothing waits, and no more comes or nobody is to read it.
 func (c *streamFlowController) hEnd() {
-	if c.hWindows != nil {
-		if !c.hDone.Swap(true) {
-			c.hOpened.Add(-1)
-		}
+	if c.hWindows != nil && !c.hDone.Swap(true) {
 		c.hWindows.Done(c.streamID)
 	}
 }
