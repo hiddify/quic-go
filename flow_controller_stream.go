@@ -2,6 +2,7 @@ package quic
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	"github.com/sagernet/quic-go/internal/monotime"
 	"github.com/sagernet/quic-go/internal/protocol"
@@ -21,6 +22,12 @@ type streamFlowController struct {
 	connection *connectionFlowController
 
 	receivedFinalOffset bool
+
+	hWindows HReceiveWindows    //H: nil without, see h_receive_window.go
+	hOpened  *atomic.Int64      //H: the connection's
+	hOwed    protocol.ByteCount //H: what the peer may send more and was not told yet
+	hDebt    protocol.ByteCount //H: what it was allowed at first beyond its window, and pays back by reading
+	hDone    atomic.Bool        //H: hWindows no longer knows the stream
 }
 
 // newStreamFlowController gets a new flow controller for a stream.
@@ -70,6 +77,7 @@ func (c *streamFlowController) UpdateHighestReceived(offset protocol.ByteCount, 
 
 	if final {
 		c.receivedFinalOffset = true
+		c.hEnd() //H
 	}
 	if offset == c.highestReceived {
 		return nil
@@ -98,13 +106,20 @@ func (c *streamFlowController) UpdateHighestReceived(offset protocol.ByteCount, 
 			ErrorMessage: fmt.Sprintf("received %d bytes on stream %d, allowed %d bytes", offset, c.streamID, c.receiveWindow),
 		}
 	}
+	if c.hWindows != nil && !c.hDone.Load() { //H
+		c.hWindows.Received(c.streamID, int64(increment)) //H
+	} //H
 	return c.connection.IncrementHighestReceived(increment, now)
 }
 
 func (c *streamFlowController) AddBytesRead(n protocol.ByteCount) (hasStreamWindowUpdate, hasConnWindowUpdate bool) {
 	c.mutex.Lock()
 	c.addBytesRead(n)
-	hasStreamWindowUpdate = c.shouldQueueWindowUpdate()
+	if c.hWindows != nil { //H
+		hasStreamWindowUpdate = c.hRead(n) //H
+	} else { //H
+		hasStreamWindowUpdate = c.shouldQueueWindowUpdate()
+	} //H
 	c.mutex.Unlock()
 	hasConnWindowUpdate = c.connection.AddBytesRead(n)
 	return
@@ -115,6 +130,7 @@ func (c *streamFlowController) Abandon() {
 	unread := c.highestReceived - c.bytesRead
 	c.bytesRead = c.highestReceived
 	c.mutex.Unlock()
+	c.hEnd() //H
 	if unread > 0 {
 		c.connection.AddBytesRead(unread)
 	}
@@ -191,6 +207,9 @@ func (c *streamFlowController) GetWindowUpdate(now monotime.Time) protocol.ByteC
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	if c.hWindows != nil { //H
+		return c.hGrant() //H
+	} //H
 	oldWindowSize := c.receiveWindowSize
 	offset := c.getWindowUpdate(now)
 	if c.receiveWindowSize > oldWindowSize { // auto-tuning enlarged the window size

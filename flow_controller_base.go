@@ -46,7 +46,7 @@ func (c *receiveFlowController) getWindowUpdate(now monotime.Time) protocol.Byte
 	}
 
 	c.maybeAdjustWindowSize(now)
-	c.receiveWindow = c.bytesRead + c.receiveWindowSize
+	c.receiveWindow = max(c.receiveWindow, c.bytesRead+c.receiveWindowSize) //H: never back, see hGiveBack
 	return c.receiveWindow
 }
 

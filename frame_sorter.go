@@ -48,7 +48,9 @@ type frameSorter struct {
 	queue   map[protocol.ByteCount]frameSorterEntry
 	readPos protocol.ByteCount
 	gaps    [][]byteInterval
-	numGaps int // the number of gaps in all chunks
+	numGaps int                // the number of gaps in all chunks
+	hPacked bool               //H: see hPack
+	hLast   protocol.ByteCount //H: where the last frame of the queue starts
 }
 
 var errDuplicateStreamData = errors.New("duplicate stream data")
@@ -186,6 +188,15 @@ func (s *frameSorter) push(data []byte, offset protocol.ByteCount, doneCb func()
 		return errors.New("too many gaps in received data")
 	}
 
+	if s.hPacked { //H
+		if data, start = s.hPack(data, start); len(data) == 0 { //H
+			if doneCb != nil { //H
+				doneCb() //H
+			} //H
+			return nil //H
+		} //H
+		s.hLast = start //H
+	} //H
 	s.queue[start] = frameSorterEntry{Data: data, DoneCb: doneCb}
 	return nil
 }

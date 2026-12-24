@@ -62,11 +62,13 @@ func newReceiveStream(
 	sender streamSender,
 	flowController *streamFlowController,
 ) *ReceiveStream {
+	frameQueue := newFrameSorter()                                               //H
+	frameQueue.hPacked = flowController != nil && flowController.hWindows != nil //H
 	return &ReceiveStream{
 		streamID:       streamID,
 		sender:         sender,
 		flowController: flowController,
-		frameQueue:     newFrameSorter(),
+		frameQueue:     frameQueue, //H
 		readChan:       make(chan struct{}, 1),
 		readOnce:       make(chan struct{}, 1),
 		finalOffset:    protocol.MaxByteCount,
@@ -409,6 +411,7 @@ func (s *ReceiveStream) dequeueNextFrame() {
 func (s *ReceiveStream) CancelRead(errorCode StreamErrorCode) {
 	s.mutex.Lock()
 	queuedNewControlFrame := s.cancelReadImpl(errorCode)
+	s.hDrop() //H
 	completed := s.isNewlyCompleted()
 	s.mutex.Unlock()
 
@@ -468,7 +471,8 @@ func (s *ReceiveStream) handleStreamFrameImpl(frame *wire.StreamFrame, now monot
 	if frame.Fin {
 		s.finalOffset = maxOffset
 	}
-	if s.cancelledLocally {
+	if s.cancelledLocally || s.isRemoteCancellationEffective() { //H
+		frame.PutBack() //H
 		return nil
 	}
 	if err := s.frameQueue.Push(frame.Data, frame.Offset, frame.PutBack); err != nil {
@@ -481,6 +485,7 @@ func (s *ReceiveStream) handleStreamFrameImpl(frame *wire.StreamFrame, now monot
 func (s *ReceiveStream) handleResetStreamFrame(frame *wire.ResetStreamFrame, now monotime.Time) error {
 	s.mutex.Lock()
 	err := s.handleResetStreamFrameImpl(frame, now)
+	s.hDrop() //H
 	completed := s.isNewlyCompleted()
 	size, callback := s.takeReceiveFinalSizeCallback()
 	s.mutex.Unlock()
@@ -575,6 +580,7 @@ func (s *ReceiveStream) SetReadDeadline(t time.Time) error {
 func (s *ReceiveStream) closeForShutdown(err error) {
 	s.mutex.Lock()
 	s.closeForShutdownErr = err
+	s.hDrop() //H
 	s.receiveFinalSizeCallback = nil
 	s.mutex.Unlock()
 	s.signalRead()
