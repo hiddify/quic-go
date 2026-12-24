@@ -165,6 +165,8 @@ type Conn struct {
 	rttStats  *utils.RTTStats
 	connStats utils.ConnectionStats
 
+	datagramCount datagramCount //H: see CountDatagrams
+
 	cryptoStreamManager   *cryptoStreamManager
 	sentPacketHandler     ackhandler.SentPacketHandler
 	receivedPacketHandler ackhandler.ReceivedPacketHandler
@@ -1327,6 +1329,7 @@ func (c *Conn) handleShortHeaderPacket(
 	if err != nil {
 		return false, err
 	}
+	c.datagramCount.received(uint32(p.Size())) //H
 	if pathChallenge != nil && c.perspective == protocol.PerspectiveClient {
 		if err := c.handlePathChallengeFrame(pathChallenge, path, p.rcvTime); err != nil {
 			return true, err
