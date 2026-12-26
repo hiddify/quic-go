@@ -222,7 +222,8 @@ type Conn struct {
 	lastPacketReceivedTime monotime.Time
 	// ... and the time we sent a new ack-eliciting packet after receiving a packet.
 	firstAckElicitingPacketAfterIdleSentTime monotime.Time
-	hSilence                                 hSilence //H: h_silence.go
+	hSilence                                 hSilence    //H: h_silence.go
+	hPeerSentDatagram                        atomic.Bool //H: h_datagram_peer.go
 	// pacingDeadline is the time when the next packet should be sent
 	pacingDeadline monotime.Time
 
@@ -803,6 +804,9 @@ func (c *Conn) peerMaxDatagramFrameSize(params *wire.TransportParameters) protoc
 	if c.config.EnableDatagrams && c.config.AssumePeerMaxDatagramFrameSize > 0 {
 		return protocol.ByteCount(c.config.AssumePeerMaxDatagramFrameSize)
 	}
+	if c.config.EnableDatagrams && c.hPeerSentDatagram.Load() { //H
+		return hUnannouncedDatagramFrameSize //H
+	} //H
 	return protocol.InvalidByteCount
 }
 
@@ -2346,6 +2350,7 @@ func (c *Conn) handleDatagramFrame(f *wire.DatagramFrame) error {
 			ErrorMessage: "DATAGRAM frame too large",
 		}
 	}
+	c.hPeerTakesDatagrams() //H
 	c.datagramQueue.HandleDatagramFrame(f)
 	return nil
 }
