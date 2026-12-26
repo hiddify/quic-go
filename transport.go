@@ -396,6 +396,7 @@ func (t *Transport) doDial(
 	}
 	t.handlers[srcConnID] = conn
 	t.mutex.Unlock()
+	hWatchSilence(ctx, conn.Conn) //H
 
 	// The error channel needs to be buffered, as the run loop will continue running
 	// after doDial returns (if the handshake is successful).

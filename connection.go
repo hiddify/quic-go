@@ -222,6 +222,7 @@ type Conn struct {
 	lastPacketReceivedTime monotime.Time
 	// ... and the time we sent a new ack-eliciting packet after receiving a packet.
 	firstAckElicitingPacketAfterIdleSentTime monotime.Time
+	hSilence                                 hSilence //H: h_silence.go
 	// pacingDeadline is the time when the next packet should be sent
 	pacingDeadline monotime.Time
 
@@ -897,7 +898,7 @@ func (c *Conn) nextIdleTimeoutTime() monotime.Time {
 // Time when the next keep-alive packet should be sent.
 // It returns a zero time if no keep-alive should be sent.
 func (c *Conn) nextKeepAliveTime() monotime.Time {
-	if c.config.KeepAlivePeriod == 0 || c.keepAlivePingSent {
+	if c.config.KeepAlivePeriod == 0 || c.keepAlivePingSent || c.hIsLeft() { //H
 		return 0
 	}
 	keepAliveInterval := max(c.keepAliveInterval, c.rttStats.PTO(true)*3/2)
@@ -967,7 +968,7 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 	}
 
 	newConn := newSendConn(tr.conn, c.conn.RemoteAddr(), udp.PacketInfo{}, utils.DefaultLogger) // TODO: find a better way
-	c.connStateMutex.Lock() // read by ConnectionState, LocalAddr and RemoteAddr on other goroutines
+	c.connStateMutex.Lock()                                                                     // read by ConnectionState, LocalAddr and RemoteAddr on other goroutines
 	c.conn = newConn
 	c.connStateMutex.Unlock()
 	initialPacketSize := min(protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize)), c.maxPacketBufferSize())
@@ -1863,7 +1864,7 @@ func (c *Conn) handleUnpackedLongHeaderPacket(
 	}
 
 	c.lastPacketReceivedTime = rcvTime
-	c.firstAckElicitingPacketAfterIdleSentTime = 0
+	c.hHeard() //H
 	c.keepAlivePingSent = false
 
 	if packet.hdr.Type == protocol.PacketType0RTT {
@@ -1913,7 +1914,7 @@ func (c *Conn) handleUnpackedShortHeaderPacket(
 	log func([]qlog.Frame),
 ) (isNonProbing bool, pathChallenge *wire.PathChallengeFrame, _ error) {
 	c.lastPacketReceivedTime = rcvTime
-	c.firstAckElicitingPacketAfterIdleSentTime = 0
+	c.hHeard() //H
 	c.keepAlivePingSent = false
 
 	isAckEliciting, isNonProbing, pathChallenge, err := c.handleFrames(data, destConnID, protocol.Encryption1RTT, log, rcvTime)
@@ -2958,7 +2959,7 @@ func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol
 		return
 	}
 	if c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && (len(p.StreamFrames) > 0 || ackhandler.HasAckElicitingFrames(p.Frames)) {
-		c.firstAckElicitingPacketAfterIdleSentTime = now
+		c.hAsked(now) //H
 	}
 
 	largestAcked := protocol.InvalidPacketNumber
@@ -2984,7 +2985,7 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 	c.logCoalescedPacket(packet, ecn)
 	for _, p := range packet.longHdrPackets {
 		if c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && p.IsAckEliciting() {
-			c.firstAckElicitingPacketAfterIdleSentTime = now
+			c.hAsked(now) //H
 		}
 		largestAcked := protocol.InvalidPacketNumber
 		if p.ack != nil {
@@ -3011,7 +3012,7 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 	}
 	if p := packet.shortHdrPacket; p != nil {
 		if c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && p.IsAckEliciting() {
-			c.firstAckElicitingPacketAfterIdleSentTime = now
+			c.hAsked(now) //H
 		}
 		largestAcked := protocol.InvalidPacketNumber
 		if p.Ack != nil {

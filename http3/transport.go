@@ -121,6 +121,7 @@ type Transport struct {
 	newClientConn func(*quic.Conn) clientConn
 
 	clients   map[string]*roundTripperWithCount
+	hRetired  []*roundTripperWithCount //H: h_silence.go
 	transport *quic.Transport
 	closed    bool
 }
@@ -246,7 +247,7 @@ func (t *Transport) doRoundTripOpt(req *http.Request, opt RoundTripOpt, isRetrie
 	}
 
 	if cl.dialErr != nil {
-		t.removeClient(hostname)
+		t.hRemoveClient(hostname, cl) //H: not the one that replaced it
 		return nil, cl.dialErr
 	}
 	traceGotConn(trace, cl.conn, isReused)
@@ -262,7 +263,7 @@ func (t *Transport) doRoundTripOpt(req *http.Request, opt RoundTripOpt, isRetrie
 			return nil, err
 		}
 
-		t.removeClient(hostname)
+		t.hRemoveClient(hostname, cl) //H: not the one that replaced it
 		req, err = canRetryRequest(err, req)
 		if err != nil {
 			return nil, err
@@ -319,6 +320,9 @@ func (t *Transport) getClient(ctx context.Context, hostname string, onlyCached b
 	}
 
 	cl, ok := t.clients[hostname]
+	if ok && t.hRetireSilent(hostname, cl) { //H
+		ok = false //H
+	} //H
 	if !ok {
 		if onlyCached {
 			return nil, false, ErrNoCachedConn
@@ -435,15 +439,6 @@ func (t *Transport) resolveUDPAddr(ctx context.Context, network, addr string) (*
 	return &net.UDPAddr{IP: ip.IP, Port: port, Zone: ip.Zone}, nil
 }
 
-func (t *Transport) removeClient(hostname string) {
-	t.mutex.Lock()
-	defer t.mutex.Unlock()
-	if t.clients == nil {
-		return
-	}
-	delete(t.clients, hostname)
-}
-
 // NewClientConn creates a new HTTP/3 client connection on top of a QUIC connection.
 // Most users should use [Transport.RoundTrip] instead of creating a connection directly.
 // Specifically, it is not needed to perform GET, POST, HEAD and CONNECT requests.
@@ -499,6 +494,7 @@ func (t *Transport) Close() error {
 		}
 	}
 	t.clients = nil
+	t.hCloseRetired() //H
 	if t.transport != nil {
 		if err := t.transport.Close(); err != nil {
 			return err
