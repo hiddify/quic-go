@@ -294,7 +294,7 @@ func newConnectedConn(c net.Conn, sysConn syscall.RawConn, supportsDF bool, maxR
 		cap: Capabilities{
 			DF:  supportsDF,
 			GSO: gso,
-			ECN: isECNEnabled(),
+			ECN: connectedECN && isECNEnabled(), //H
 		},
 	}
 	if gso {
