@@ -9,7 +9,10 @@ import (
 	"github.com/sagernet/quic-go"
 )
 
-const streamDatagramQueueLen = 32
+// Hiddify: 128, not 32, as many as the connection's own queue keeps. One read of the socket brings up to 64
+// packets, and what does not fit is dropped: a VPN in datagrams (MASQUE, WARP) lost packets on a line that lost
+// none, and got 100 Mbit/s instead of 300 at 60 ms.
+const streamDatagramQueueLen = 128
 
 // stateTrackingStream is an implementation of quic.Stream that delegates
 // to an underlying stream
