@@ -121,6 +121,7 @@ type sentPacketHandler struct {
 	lostPacketsInfo  []congestionExt.LostPacketInfo
 
 	bytesInFlight protocol.ByteCount
+	hSends        hSends //H: h_send_memory.go
 
 	congestion              congestion.SendAlgorithm
 	injectedCongestion      *injectedCongestionControl
@@ -288,6 +289,7 @@ func (h *sentPacketHandler) removeFromBytesInFlight(p *packet) {
 			panic("negative bytes_in_flight")
 		}
 		h.bytesInFlight -= p.Length
+		h.hGiveBack(p) //H
 		if p.Outstanding() {
 			h.getPacketNumberSpace(p.EncryptionLevel.PacketNumberSpace()).numOutstanding--
 		}
@@ -421,6 +423,7 @@ func (h *sentPacketHandler) SentPacket(
 		pnSpace.lastAckElicitingPacketTime = t
 		h.bytesInFlight += size
 		p.includedInBytesInFlight = true
+		h.hTake(p) //H
 		if h.numProbesToSend > 0 {
 			h.numProbesToSend--
 		}
@@ -517,6 +520,7 @@ func (h *sentPacketHandler) getPacketNumberSpace(space protocol.PacketNumberSpac
 func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.EncryptionLevel, rcvTime monotime.Time) (bool /* contained 1-RTT packet */, error) {
 	cc := h.getInjectedCongestionControl()
 	acked1RTTPacket, err := h.receivedAck(ack, encLevel, rcvTime, cc)
+	h.hAcked(ack.LargestAcked(), rcvTime) //H
 	h.connStats.CongestionWindow.Store(uint64(h.congestionWindow(cc)))
 	return acked1RTTPacket, err
 }
@@ -1322,6 +1326,9 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 		}
 		return SendAck
 	}
+	if h.hHeldBack() { //H
+		return SendAck //H
+	} //H
 	var hasPacingBudget bool
 	if cc != nil {
 		hasPacingBudget = cc.HasPacingBudget(now)
@@ -1404,6 +1411,7 @@ func (h *sentPacketHandler) queueFramesForRetransmission(p *packet) {
 
 func (h *sentPacketHandler) ResetForRetry(now monotime.Time) {
 	h.bytesInFlight = 0
+	h.hSends.taken = 0 //H
 	var firstPacketSendTime monotime.Time
 	// Only Initial and 0-RTT packets can have been sent before a Retry.
 	for _, p := range h.hist.Packets() {
@@ -1503,7 +1511,7 @@ func (h *sentPacketHandler) SetCongestionControl(cc congestionExt.CongestionCont
 // the report is therefore only made once the connection has stayed application-limited for
 // longer than the burst the pacer allows.
 func (h *sentPacketHandler) UpdateAppLimited(now monotime.Time, hasPendingData bool) {
-	if hasPendingData || h.SendMode(now) != SendAny {
+	if !h.hHeldBack() && (hasPendingData || h.SendMode(now) != SendAny) { //H: held back by the memory, not by the network
 		h.appLimitedSince = 0
 	} else if h.appLimitedSince.IsZero() {
 		h.appLimitedSince = now

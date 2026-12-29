@@ -81,10 +81,13 @@ func (c *Conn) hOwnStream(controller *streamFlowController) {
 	controller.hDebt = max(0, announced-c.hFirstWindow)
 }
 
-// hCloseWindows ends the windows when the connection does.
+// hCloseWindows ends the windows, and the memory for what was sent, when the connection does.
 func (c *Conn) hCloseWindows() {
 	if c.hWindows != nil {
 		c.hWindows.Close()
+	}
+	if c.hSendMemory != nil {
+		c.hSendMemory.Close()
 	}
 }
 

@@ -25,6 +25,7 @@ type packet struct {
 
 	includedInBytesInFlight bool
 	isPathProbePacket       bool
+	hMemory                 int32 //H: see hSends
 }
 
 func (p *packet) Outstanding() bool {

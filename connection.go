@@ -139,6 +139,7 @@ const (
 type Conn struct {
 	hWindows     HReceiveWindows    //H: nil without, see h_receive_window.go
 	hFirstWindow protocol.ByteCount //H
+	hSendMemory  HSendMemory        //H: nil without, see h_send_memory.go
 
 	// Destination connection ID used during the handshake.
 	// Used to check source connection ID on incoming packets.
@@ -481,6 +482,7 @@ var newClientConnection = func(
 		s.qlogger,
 		s.logger,
 	)
+	s.hLimitSends() //H
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.initialPacketSize())))
 	params := &wire.TransportParameters{
 		InitialMaxStreamDataBidiRemote: protocol.ByteCount(s.config.InitialStreamReceiveWindow),
