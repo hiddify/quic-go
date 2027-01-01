@@ -134,5 +134,6 @@ func populateConfig(config *Config) *Config {
 		MaxDatagramFrameSize:             config.MaxDatagramFrameSize,
 		DisablePathManager:               config.DisablePathManager,
 		ChromeParrot:                     config.ChromeParrot,
+		ChromeParrotHidden:               config.ChromeParrotHidden, //H
 	}
 }

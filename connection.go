@@ -513,7 +513,11 @@ var newClientConnection = func(
 		params.MaxDatagramFrameSize = protocol.InvalidByteCount
 	}
 	if s.config.ChromeParrot {
+		announced := params.MaxDatagramFrameSize //H
 		chromeParrotTransportParameters(params, s.version)
+		if s.config.ChromeParrotHidden && s.config.MaxDatagramFrameSize != 0 { //H
+			params.MaxDatagramFrameSize = announced //H
+		} //H
 	}
 	if s.qlogger != nil {
 		s.qlogTransportParameters(params, protocol.PerspectiveClient)

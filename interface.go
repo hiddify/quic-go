@@ -217,6 +217,9 @@ type Config struct {
 	// Client side only; it has no effect on a listener. Because it pins the
 	// values above, settings that conflict with Chrome's are ignored.
 	ChromeParrot bool
+	// ChromeParrotHidden tells that something hides the handshake from everybody but the
+	// server. The client then announces MaxDatagramFrameSize in place of Chrome's.
+	ChromeParrotHidden bool //H
 }
 
 // ClientInfo contains information about an incoming connection attempt.
